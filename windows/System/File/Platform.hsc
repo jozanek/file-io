@@ -5,7 +5,7 @@
 
 module System.File.Platform where
 
-import Control.Exception (bracketOnError, try, SomeException, onException)
+import Control.Exception (bracketOnError, try, SomeException)
 import Data.Bits
 import Data.Coerce
 import Data.Maybe (fromJust)
@@ -102,7 +102,7 @@ openFile fp' iomode = (`ioeSetWsPath` fp') `modifyIOError` do
     ReadWriteMode -> Win32.oPEN_ALWAYS
 
   shareMode = case iomode of
-    ReadMode      -> Win32.fILE_SHARE_READ
+    ReadMode      -> readShareMode
     WriteMode     -> writeShareMode
     AppendMode    -> writeShareMode
     ReadWriteMode -> maxShareMode
@@ -117,6 +117,19 @@ writeShareMode :: Win32.ShareMode
 writeShareMode =
   Win32.fILE_SHARE_DELETE .|.
   Win32.fILE_SHARE_READ
+
+-- | The share mode for 'ReadMode'. Other handles can read and write the
+-- file, as with @openFile@ from @base@: in 'ReadMode', its POSIX
+-- I/O manager also uses @FILE_SHARE_READ | FILE_SHARE_WRITE@.
+--
+-- Inside one process, the RTS file lock still allows either many readers
+-- or one writer (see 'toHandle'). Other processes are not limited, as on
+-- POSIX. With only 'Win32.fILE_SHARE_READ', a 'ReadMode' open failed while
+-- another process had the file open for writing.
+readShareMode :: Win32.ShareMode
+readShareMode =
+  Win32.fILE_SHARE_READ .|.
+  Win32.fILE_SHARE_WRITE
 
 -- | Open an existing file and return the 'Handle'.
 openExistingFile :: WindowsPath -> IOMode -> IO Handle
@@ -154,7 +167,7 @@ openExistingFile fp' iomode = (`ioeSetWsPath` fp') `modifyIOError` do
     ReadWriteMode -> Win32.oPEN_EXISTING
 
   shareMode = case iomode of
-    ReadMode      -> Win32.fILE_SHARE_READ
+    ReadMode      -> readShareMode
     WriteMode     -> writeShareMode
     AppendMode    -> writeShareMode
     ReadWriteMode -> maxShareMode
@@ -249,11 +262,11 @@ lenientDecode wstr = let utf16le' = WS.decodeWith utf16le_b wstr
 
 toHandle :: WindowsPath -> IOMode -> Win32.HANDLE -> IO Handle
 #if defined(__IO_MANAGER_WINIO__)
-toHandle _ iomode h = (`onException` Win32.closeHandle h) $ do
+toHandle _ iomode h = do
     when (iomode == AppendMode ) $ void $ Win32.setFilePointerEx h 0 Win32.fILE_END
     Win32.hANDLEToHandle h
 #else
-toHandle fp iomode h = (`onException` Win32.closeHandle h) $ do
+toHandle fp iomode h = do
     when (iomode == AppendMode ) $ void $ Win32.setFilePointerEx h 0 Win32.fILE_END
     fd <- _open_osfhandle (fromIntegral (ptrToIntPtr h)) (#const _O_BINARY)
     fp' <- either (const (fmap WS.toChar . WS.unpack $ fp)) id <$> try @SomeException (WS.decodeFS fp)
